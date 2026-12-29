@@ -1,0 +1,83 @@
+"""Reuse verified JSON files in this output folder. No second copy of the text."""
+import hashlib
+import json
+import os
+from pathlib import Path
+from engines import PACKAGES, exe, ready
+from readers import APP
+
+FIELDS = ("engine","profile","attempts","quality","blocks","text","warnings","status","resource")
+
+
+def fingerprint(options):
+    # Avoid reusing a result after code changes, engine updates or policy changes.
+    settings = dict(options)
+    settings["code"] = {p.name:hashlib.sha256(p.read_bytes()).hexdigest()
+                        for p in APP.iterdir() if p.suffix in {".py",".ps1"}}
+    settings["models"] = {k:os.getenv(k) for k in ("HF_HOME","HF_HUB_CACHE","MINERU_HOME","MINERU_CONFIG",
+        "MINERU_MODEL_SOURCE","DOCLING_ARTIFACTS_PATH","HF_HUB_OFFLINE","DOCDESK_OFFLINE")}
+    if options["engine"]!="native":
+        for name in PACKAGES:
+            if ready(name):
+                root = exe(name).parent.parent
+                settings[name] = [(root / "installed.ok").stat().st_mtime_ns,
+                                  sorted(p.name for p in (root/"Lib/site-packages").glob("*.dist-info"))]
+    return hashlib.sha256(json.dumps(settings,sort_keys=True).encode()).hexdigest()
+
+
+class History:
+    def __init__(self, out, options, warnings):
+        self.folder = out.parent
+        self.entries = {}
+        self.signature = fingerprint(options)
+        self.active = options["reuse"]
+        if not self.active:
+            return
+        try:
+            dirs = sorted((p for p in self.folder.iterdir() if p.name[:8].isdigit()
+                           and p != out and not p.is_symlink() and not p.is_junction()
+                           and (p/".docdesk-run").is_file()),reverse=True)
+        except OSError:
+            warnings.append("无法读取历史目录，本次直接解析。")
+            return
+        for folder in dirs[:64]:
+            try:
+                m = folder/"manifest.json"
+                if not m.is_file() or m.stat().st_size>32*1024**2:
+                    continue
+                job = json.loads(m.read_text(encoding="utf8"))
+                if job.get("signature") != self.signature:
+                    continue
+                for f in job["files"]:
+                    self.add(f,folder,False)
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                continue
+
+    def add(self, doc, folder, replace=True):
+        if not self.active or doc.get("status")!="ok" or not doc.get("result_hash"):
+            return
+        key = (doc["sha256"],doc["format"])
+        if replace or key not in self.entries:
+            self.entries[key] = (folder,doc["json"],doc["result_hash"])
+
+    def get(self, doc):
+        match = self.entries.get((doc["sha256"],doc["format"]))
+        if not match:
+            return False
+        folder, rel, expected = match
+        try:
+            path = (folder/rel).resolve(strict=True)
+            if path.parent!=folder/"docs" or path.suffix!=".json":
+                return False
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=expected:
+                return False
+            old = json.loads(raw)
+            if (old["sha256"]!=doc["sha256"] or old["format"]!=doc["format"]
+                    or old["schema"]!=doc["schema"] or old["status"]!="ok" or not old["blocks"]):
+                return False
+            values = {k:old[k] for k in FIELDS}
+            doc.update(values, reused=True, reused_from=folder.name)
+            return True
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError):
+            return False

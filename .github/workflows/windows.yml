@@ -1,0 +1,68 @@
+name: Windows tests and draft release
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOCDESK_NO_BUNDLED: '1'
+      DOCDESK_TEST_NO_OCR: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: 'requirements*.txt'
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Build and verify the extracted Windows app
+        shell: pwsh
+        run: |
+          python tools/package.py --repository "$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          $out = Join-Path $env:RUNNER_TEMP "Desk test"
+          Expand-Archive -LiteralPath (Get-ChildItem dist/*.zip).FullName -DestinationPath $out
+          Set-Location -LiteralPath "$out/DocDesk"
+          .\Setup.cmd --offline
+          if ($LASTEXITCODE) { throw 'Setup failed' }
+          "Sample text 2026" | Set-Content -Encoding utf8 demo.txt
+          .\启动文档解析.cmd --smoke "$pwd/demo.txt" "$pwd/output"
+          if ($LASTEXITCODE) { throw 'Desktop failed' }
+          $data = Get-ChildItem output -Recurse -Filter documents.jsonl
+          if (!$data -or (Get-Content $data.FullName -Raw) -notmatch 'Sample text 2026') { throw 'Missing output' }
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate tag and create draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tools/package.py --tag "$env:GITHUB_REF_NAME" --repository "$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE) { throw 'Check tag against VERSION' }
+          $files = (Get-ChildItem dist -File).FullName
+          gh release create "$env:GITHUB_REF_NAME" @files --verify-tag --draft --repo "$env:GITHUB_REPOSITORY" --title "DocDesk $env:GITHUB_REF_NAME" --notes-file CHANGELOG.md
