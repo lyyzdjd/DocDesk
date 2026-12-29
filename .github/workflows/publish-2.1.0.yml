@@ -1,0 +1,90 @@
+name: Publish DocDesk v2.1.0
+on:
+  push:
+    branches: ['release/v2.1.0']
+    paths: ['.github/workflows/publish-2.1.0.yml']
+
+permissions:
+  contents: read
+
+concurrency: publish-docdesk-v2.1.0
+
+jobs:
+  publish:
+    if: github.repository == 'lyyzdjd/DocDeck'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      SOURCE: 'defa262f472a3a3b214568f6280872e3670ba4c6'
+      TAG: v2.1.0
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Package and check the tested main commit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:SOURCE) { throw 'Wrong revision' }
+          python tools/package.py --tag $env:TAG --repository $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          $zip = 'dist/DocDesk-v2.1.0-Windows.zip'
+          python -m zipfile -t $zip
+          if ($LASTEXITCODE) { throw 'Damaged ZIP' }
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ((Get-Content "$zip.sha256" -Raw).Trim() -cne "$hash  DocDesk-v2.1.0-Windows.zip") { throw 'Checksum mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/verify"
+          $root = "$env:RUNNER_TEMP/verify/DocDesk"
+          if ((Get-Content "$root/REPOSITORY" -Raw).Trim() -cne $env:GITHUB_REPOSITORY) { throw 'Incorrect update repository' }
+          if ((Get-Content "$root/VERSION" -Raw).Trim() -ne '2.1.0') { throw 'Incorrect version' }
+          if (!(Test-Path "$root/启动文档解析.cmd")) { throw 'Missing desktop launcher' }
+          @"
+          ## Windows 10 / 11 x64
+
+          请下载 **DocDesk-v2.1.0-Windows.zip**，完整解压到可写目录，双击 **启动文档解析.cmd**。首次启动会检测 Python 3.12 和依赖，缺少组件时按提示安装。
+
+          基础版在本机运行。MarkItDown、Docling、MinerU 和模型可按需安装。压缩包内已配置本仓库的更新地址。
+
+          [使用说明](https://github.com/lyyzdjd/DocDeck/blob/v2.1.0/使用说明.md) · [English guide](https://github.com/lyyzdjd/DocDeck/blob/v2.1.0/README.en.md)
+
+          ## 版本更新
+
+          $((Get-Content CHANGELOG.md | Select-Object -Skip 2) -join [Environment]::NewLine)
+
+          **SHA-256**
+
+              $hash
+          "@ | Set-Content "$env:RUNNER_TEMP/notes.md" -Encoding utf8NoBOM
+          Write-Host "Verified Windows ZIP SHA256 $hash"
+      - name: Stage the two assets, verify GitHub digests and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY
+          $zip = 'dist/DocDesk-v2.1.0-Windows.zip'
+          $tip = gh api "repos/$repo/commits/main" --jq '.sha'
+          if ($LASTEXITCODE -or $tip -ne $env:SOURCE) { throw 'Main changed since test' }
+          $existing = gh api "repos/$repo/releases" --jq '.[] | select(.tag_name == "v2.1.0") | .id'
+          if ($LASTEXITCODE -or $existing) { throw 'Cannot confirm the version is available' }
+          $tags = gh api "repos/$repo/git/matching-refs/tags/v2.1.0" --jq '.[] | select(.ref == "refs/tags/v2.1.0") | .object.sha'
+          if ($LASTEXITCODE -or $tags) { throw 'Cannot confirm tag is unused' }
+          gh release create $env:TAG $zip "$zip.sha256" --repo $repo --target $env:SOURCE --draft --title 'DocDesk v2.1.0' --notes-file "$env:RUNNER_TEMP/notes.md"
+          if ($LASTEXITCODE) { throw 'Draft creation failed' }
+          $info = gh api "repos/$repo/releases" --jq '.[] | select(.tag_name == "v2.1.0")' | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$info.draft -or $info.target_commitish -ne $env:SOURCE -or $info.assets.Count -ne 2) { throw 'Unexpected draft metadata' }
+          foreach ($file in @($zip, "$zip.sha256")) {
+            $asset = $info.assets | Where-Object name -eq (Split-Path $file -Leaf)
+            $digest = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($asset.state -ne 'uploaded' -or $asset.size -ne (Get-Item $file).Length -or $asset.digest -ne "sha256:$digest") { throw "Upload verification failed for $file" }
+          }
+          gh release edit $env:TAG --repo $repo --draft=false --latest
+          if ($LASTEXITCODE) { throw 'Publication failed' }
