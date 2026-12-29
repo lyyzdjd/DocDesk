@@ -1,6 +1,6 @@
 # DocDesk
 
-[English](README.en.md) · [使用说明](使用说明.md) · [发布指南](PUBLISH.md) · [更新记录](CHANGELOG.md)
+[English](README.en.md) · [使用说明](使用说明.md)  · [更新记录](CHANGELOG.md)
 
 把一批 PDF、Office 文件、图片和文本整理为统一的 Markdown、JSON 和 JSONL。适用于 Windows 10 / 11 x64，桌面界面为简体中文。基础版在本机运行，无需安装 Office 或登录账号。
 
