@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 FILES = """
 .gitattributes .gitignore .github/workflows/windows.yml
-README.md README.en.md 使用说明.md PUBLISH.md CHANGELOG.md THIRD_PARTY_NOTICES.md LICENSE
+README.md README.en.md 使用说明.md CHANGELOG.md THIRD_PARTY_NOTICES.md LICENSE
 VERSION requirements.txt requirements-dev.txt
 Setup.cmd Manage.cmd 启动文档解析.cmd 安装可选引擎.cmd 解析.cmd
 app/analysis_v2.py app/convert.py app/Desktop.cs app/dispatch.py app/engines.py app/host.py

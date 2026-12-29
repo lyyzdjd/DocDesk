@@ -1,6 +1,6 @@
 # DocDesk
 
-[中文](README.md) · [User guide in Chinese](使用说明.md) · [Release instructions](PUBLISH.md)
+[中文](README.md) · [User guide in Chinese](使用说明.md)
 
 Batch-convert PDFs, Office documents, images and text into Markdown, JSON and JSONL on Windows 10 or 11 x64. The desktop interface is in Simplified Chinese. The built-in parser runs locally without an Office installation or account.
 
