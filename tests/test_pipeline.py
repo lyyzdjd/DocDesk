@@ -2,6 +2,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -127,6 +129,67 @@ class Batch(unittest.TestCase):
             r=parse.run([f],tmp,stop=str(f),notify=lambda **x:None)
             self.assertTrue(r["cancelled"])
             self.assertEqual(r["files"],[])
+
+    def test_cancel_flushes_documents_completed_after_gap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)/"输入"
+            folder.mkdir()
+            (folder/"a.txt").write_text("first",encoding="utf8")
+            (folder/"b.txt").write_text("second",encoding="utf8")
+            (folder/"c.txt").write_text("third",encoding="utf8")
+            stop=str(Path(tmp)/"stop.flag")
+            written={"b.txt":threading.Event(),"c.txt":threading.Event()}
+            original_add=parse.History.add
+
+            def tracking_add(self, doc, out):
+                original_add(self, doc, out)
+                if doc.get("name") in written:
+                    written[doc["name"]].set()
+
+            def fake(doc,source,options,out,stopped,progress):
+                if source.name=="a.txt":
+                    if not written["b.txt"].wait(5) or not written["c.txt"].wait(5):
+                        raise RuntimeError("后续文件未在触发停止前完成")
+                    results=sorted((out/"docs").glob("*.json"))
+                    previews=sorted((out/"docs").glob("*.md"))
+                    if len(results)!=2 or len(previews)!=2:
+                        raise RuntimeError("后续文件尚未完成落盘")
+                    Path(stop).write_text("1",encoding="utf8")
+                    progress(stage="stop")
+                text=source.read_text(encoding="utf8")
+                doc.update(status="ok",engine="native",blocks=[{"type":"paragraph","text":text,"page":None,"sheet":None}],text=text)
+                doc["quality"]={"score":100}
+            with patch.object(parse,"parse_document",side_effect=fake), patch.object(parse.History,"add",tracking_add):
+                r=parse.run([folder],Path(tmp)/"结果",engine="native",workers=3,stop=stop,notify=lambda **x:None)
+            out=Path(r["output"])
+            # Index 0 stopped after index 1 had already written its docs files.
+            self.assertTrue(r["cancelled"])
+            self.assertEqual(r["counts"],{"ok":2,"warning":0,"failed":0,"skipped":0})
+            self.assertEqual([f["name"] for f in r["files"]],["b.txt","c.txt"])
+            manifest=json.loads((out/"manifest.json").read_text(encoding="utf8"))
+            self.assertTrue(manifest["cancelled"])
+            self.assertEqual([f["name"] for f in manifest["files"]],["b.txt","c.txt"])
+            self.assertEqual(manifest["counts"],{"ok":2,"warning":0,"failed":0,"skipped":0})
+            self.assertEqual(len(list((out/"docs").glob("*.md"))),2)
+            self.assertEqual(len(list((out/"docs").glob("*.json"))),2)
+            docs=[json.loads(line) for line in (out/"documents.jsonl").read_text(encoding="utf8").splitlines()]
+            self.assertEqual([d["name"] for d in docs],["b.txt","c.txt"])
+            for doc in docs:
+                self.assertEqual(doc,json.loads((out/doc["json"]).read_text(encoding="utf8")))
+                self.assertTrue((out/doc["markdown"]).is_file())
+                self.assertEqual(doc["text"],"second" if doc["name"]=="b.txt" else "third")
+                self.assertIn(doc["markdown"],[f["markdown"] for f in manifest["files"]])
+                self.assertIn(doc["json"],[f["json"] for f in manifest["files"]])
+            rows=(out/"清单.csv").read_text(encoding="utf-8-sig").splitlines()
+            self.assertEqual(len(rows),3)
+            self.assertEqual([row.split(",")[0] for row in rows[1:]],["b.txt","c.txt"])
+            self.assertIn("b.txt",(out/"浏览结果.html").read_text(encoding="utf8"))
+            self.assertIn("c.txt",(out/"浏览结果.html").read_text(encoding="utf8"))
+            html=(out/"浏览结果.html").read_text(encoding="utf8")
+            self.assertIn("second",html)
+            self.assertIn("third",html)
+            self.assertNotIn('"name": "a.txt"',html)
+            self.assertNotIn('"excerpt": "first"',html)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

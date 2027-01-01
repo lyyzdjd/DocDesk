@@ -118,7 +118,7 @@ class InstallTests(unittest.TestCase):
             self.assertIn("--offline",mock.call_args.args[0])
 
     def engine(self,name,results):
-        with patch.object(engines,"ready",return_value=True),patch.object(engines,"convert_once",side_effect=results) as mock:
+        with patch.object(engines,"installed_program",return_value=True),patch.object(engines,"convert_once",side_effect=results) as mock:
             engines.enhanced(name,Path("file.pdf"),[],self.base,lambda:False)
         return [call.args[-1] for call in mock.call_args_list]
 
@@ -131,8 +131,65 @@ class InstallTests(unittest.TestCase):
         os.environ["MINERU_HOME"]=str(self.base)
         envs=self.engine("mineru",[RuntimeError("Model repo x is not ready under y"), "parsed"])
         self.assertEqual(envs[0]["MINERU_MODEL_SOURCE"],"local")
-        self.assertNotIn("MINERU_MODEL_SOURCE",envs[1])
+        self.assertEqual(envs[1]["MINERU_MODEL_SOURCE"],"modelscope")
         self.assertEqual(envs[1]["MINERU_HOME"],str(self.base))
+
+    def test_download_fallback_in_parser(self):
+        envs = self.engine("mineru",[RuntimeError("repo is not ready under x"),
+                                     RuntimeError("connection timed out"),"result"])
+        self.assertEqual([env["MINERU_MODEL_SOURCE"] for env in envs],["local","modelscope","huggingface"])
+        self.assertTrue(all(env["MINERU_TELEMETRY_DISABLED"] == "1" for env in envs))
+        self.assertNotIn("MINERU_TELEMETRY_DISABLED", os.environ)
+        os.environ["HF_TOKEN"]="test-only"
+        envs = self.engine("docling",[RuntimeError("IncompleteSnapshotError"),
+                                      RuntimeError("HTTP 502"),"result"])
+        self.assertEqual([e["HF_ENDPOINT"] for e in envs[1:]],["https://hf-mirror.com","https://huggingface.co"])
+        self.assertNotIn("HF_TOKEN",envs[1])
+        self.assertEqual(envs[1]["HF_HUB_DISABLE_IMPLICIT_TOKEN"],"1")
+        self.assertEqual(envs[1]["HF_HUB_DISABLE_XET"],"1")
+        self.assertNotIn("HF_HUB_DISABLE_XET",envs[2])
+        self.assertNotIn("HF_ENDPOINT",os.environ)
+
+    def test_explicit_source_and_offline_settings(self):
+        os.environ["HF_ENDPOINT"]="https://example.invalid"
+        os.environ["MINERU_MODEL_SOURCE"]="huggingface"
+        self.assertEqual([e["HF_ENDPOINT"] for _,e in engines.download_envs("docling")],["https://example.invalid"])
+        self.assertEqual([e["MINERU_MODEL_SOURCE"] for _,e in engines.download_envs("mineru")],["huggingface"])
+        os.environ["DOCDESK_OFFLINE"]="1"
+        for name in ("docling","mineru","markitdown"):
+            self.assertEqual(list(engines.download_envs(name)),[])
+
+    def test_http_proxy_preserved_with_redundant_socks_fallback(self):
+        http, socks = "http://proxy.example:80", "socks5h://proxy.example:1080"
+        os.environ["ALL_PROXY"] = socks
+        self.assertEqual(engines.model_env("docling", True)["ALL_PROXY"], socks)
+        os.environ.update(HTTP_PROXY=http, HTTPS_PROXY=http, NO_PROXY="localhost")
+        for local in (True, False):
+            env = engines.model_env("docling", local)
+            self.assertEqual([env[k] for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY")], [http]*3)
+            self.assertEqual(env["NO_PROXY"], "localhost")
+        self.assertEqual(os.environ["ALL_PROXY"], socks)
+
+    def test_installer_source_order(self):
+        for name, key, sources in (("mineru","MINERU_MODEL_SOURCE",["modelscope","huggingface"]),
+                                   ("docling","HF_ENDPOINT",["https://hf-mirror.com","https://huggingface.co"])):
+            with patch.object(install.health,"run_probe",side_effect=[(1,"HTTP 503"),(0,"")]) as run:
+                self.assertEqual(install.health.probe(name,"download")[0],0)
+                self.assertEqual([c.args[2][key] for c in run.call_args_list],sources)
+            with patch.object(install.health,"run_probe",return_value=(1,"PermissionError")) as run:
+                self.assertEqual(install.health.probe(name,"download")[0],1)
+                self.assertEqual(run.call_count,1)
+
+    def test_retries_python_indexes(self):
+        timeout=CompletedProcess([],1,"timed out")
+        for uv in ("uv",None):
+            with patch.object(install,"run",side_effect=[self.miss,timeout,timeout,self.ok]) as run:
+                self.resolve(uv=uv)
+                commands=[c.args[0] for c in run.call_args_list]
+                self.assertNotIn("--index-url",commands[0])
+                self.assertEqual([c[c.index("--index-url")+1] for c in commands[1:]],[
+                    "https://pypi.tuna.tsinghua.edu.cn/simple","https://mirrors.aliyun.com/pypi/simple/",
+                    "https://pypi.org/simple"])
 
     def test_model_errors(self):
         with self.assertRaisesRegex(RuntimeError,"DLL"):

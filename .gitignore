@@ -8,7 +8,6 @@
 !/README.md
 !/README.en.md
 !/使用说明.md
-!/PUBLISH.md
 !/CHANGELOG.md
 !/THIRD_PARTY_NOTICES.md
 !/LICENSE
@@ -26,6 +25,7 @@
 !/app/*.cs
 !/app/*.ps1
 !/app/preview.html
+!/app/downloads.json
 !/tests/
 /tests/*
 !/tests/test_*.py

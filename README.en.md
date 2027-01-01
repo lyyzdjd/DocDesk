@@ -1,6 +1,6 @@
 # DocDesk
 
-[中文](README.md) · [User guide in Chinese](使用说明.md) · [Release instructions](PUBLISH.md)
+[中文](README.md) · [User guide in Chinese](使用说明.md)
 
 Batch-convert PDFs, Office documents, images and text into Markdown, JSON and JSONL on Windows 10 or 11 x64. The desktop interface is in Simplified Chinese. The built-in parser runs locally without an Office installation or account.
 
@@ -10,11 +10,12 @@ Batch-convert PDFs, Office documents, images and text into Markdown, JSON and JS
 
 1. Extract the Windows ZIP from Releases into a writable directory, or clone the repository.
 2. Open **启动文档解析.cmd**. Follow the setup prompt or run **Setup.cmd** first. Setup reuses a working CPython 3.12 x64 installation. If Python is missing, it tries uv or WinGet. You can also [install Python manually](https://www.python.org/downloads/windows/).
-3. Drag in files or folders. Select **开始解析** to parse and **浏览结果** to inspect the batch.
+3. Drag in files or folders. Select **开始解析** to parse and **浏览结果** to inspect the batch. Three files are processed at a time by default; change this in the parallel parsing selector. Batch-local limits for Docling and MinerU are separate from cross-process physical resource gates. Heavy tasks that can use the same NVIDIA GPU share one unified VRAM concurrency limit regardless of worker count, RAM budget, engine or process, while CPU-only and GPU tasks can still run in parallel. When CUDA slots cannot be shared, their slots share one RAM budget (available RAM minus an 800 MiB reserve). With one worker, or when that budget cannot fit one slot per engine, both engines use a single one-slot heavy pool; below roughly 3 GiB of available RAM even one heavy engine may be tight, so close other programs or use native parsing. Each active file has its own progress bar.
 
 ~~~powershell
 .\解析.cmd "C:\Input" --out "C:\Output" --engine auto
 .\解析.cmd "C:\Input\scan.pdf" --engine native --ocr always
+.\解析.cmd "C:\Input" --workers 4
 .\Manage.cmd status
 .\Manage.cmd storage
 ~~~
@@ -32,7 +33,7 @@ $env:DOCDESK_OFFLINE = "1"
 .\Setup.cmd --local-env --offline
 ~~~
 
-The storage scan counts hard-linked files once in its deduplicated total. Cache-only bytes are an estimate. Confirming cleanup runs uv cache prune on the project cache.
+The storage scan counts hard-linked files once in its deduplicated total. Cache-only bytes are an estimate. Only successful installs and repairs that actually install or repair dependencies in the project uv cache clear it automatically; pure checks (including model-integrity checks), model downloads and sample tests keep it by default. Automatic cleanup respects the uv cache lock and can be stopped during an install; manual cleanup runs `uv cache prune` directly, waits for or times out on a busy cache with a notice, and has no stop button. Add `--keep-cache` to install/repair commands or use the `保留 uv 缓存` option in the desktop `环境与存储` dialog to retain the cache explicitly. Once cleared, offline reinstall or repair may need to download packages again.
 
 ## Development
 

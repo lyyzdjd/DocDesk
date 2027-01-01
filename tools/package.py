@@ -9,14 +9,14 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 FILES = """
 .gitattributes .gitignore .github/workflows/windows.yml
-README.md README.en.md 使用说明.md PUBLISH.md CHANGELOG.md THIRD_PARTY_NOTICES.md LICENSE
+README.md README.en.md 使用说明.md CHANGELOG.md THIRD_PARTY_NOTICES.md LICENSE
 VERSION requirements.txt requirements-dev.txt
 Setup.cmd Manage.cmd 启动文档解析.cmd 安装可选引擎.cmd 解析.cmd
-app/analysis_v2.py app/convert.py app/Desktop.cs app/dispatch.py app/engines.py app/host.py
+app/analysis_v2.py app/paper.py app/paper_flow.py app/pdf_cleanup.py app/pdf_source.py app/convert.py app/Desktop.cs app/dispatch.py app/downloads.json app/engines.py app/engine_probe.py app/engine_health.py app/host.py
 app/install.py app/isolated.py app/launch.ps1 app/manage.py app/Manager.cs app/ocr.ps1
 app/parse.py app/preview.html app/readers.py app/resources.py app/reuse.py app/runtime.ps1 app/start.ps1
 assets/DocDesk.ico assets/mark.png assets/desktop.png
-tests/test_downloads.py tests/test_pipeline.py tests/test_v2.py tests/test_release.py
+tests/test_downloads.py tests/test_engine_health.py tests/test_pipeline.py tests/test_paper_fix.py tests/test_v2.py tests/test_release.py
 tools/package.py
 """.split()
 

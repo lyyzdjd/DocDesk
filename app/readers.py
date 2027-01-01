@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 from html.parser import HTMLParser
 from zipfile import ZipFile
 
@@ -15,6 +16,7 @@ OFFICE = {".docx", ".xlsx", ".pptx"}
 FORMATS = OFFICE | IMAGES | {".pdf", ".txt", ".md", ".csv", ".tsv", ".html", ".htm", ".json"}
 APP = Path(__file__).resolve().parent
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+PDFIUM_LOCK = threading.RLock()  # PDFium is process-global, even for separate documents.
 
 
 def cell(value):
@@ -178,19 +180,18 @@ def read_pages(path, blocks, warnings, scratch, mode, stopped, progress):
                     (before == len(blocks) or (weak and page.images)))
                 if need and mode != "off":
                     if page is not None:
-                        if raster is None:
-                            import pypdfium2
-                            raster = pypdfium2.PdfDocument(str(path))
-                            stack.callback(raster.close)
-                        p = raster[i]
-                        try:
-                            render = p.render(scale=min(2.6, 3700 / max(p.get_size())))
-                            try:
-                                text = ocr(render.to_pil(), scratch)
-                            finally:
-                                render.close()
-                        finally:
-                            p.close()
+                        from contextlib import closing
+                        import pypdfium2
+                        def close_raster():
+                            with PDFIUM_LOCK:
+                                raster.close()
+                        with PDFIUM_LOCK:
+                            if raster is None:
+                                raster = pypdfium2.PdfDocument(str(path))
+                                stack.callback(close_raster)
+                            with closing(raster[i]) as p, closing(p.render(scale=min(2.6, 3700/max(p.get_size())))) as render:
+                                bitmap = render.to_pil().copy()
+                        text = ocr(bitmap, scratch)
                     else:
                         image.seek(i)
                         text = ocr(image, scratch)

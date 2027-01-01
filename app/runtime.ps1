@@ -105,8 +105,20 @@ function Initialize-DocDesk([bool]$Offline=$false, [bool]$LocalEnv=$false) {
     Write-Host 'Trying local dependencies first...'
     & $exe @install $local
     if ($LASTEXITCODE -ne 0 -and !$Offline) {
-        Write-Host 'Resolving missing dependencies online...'
-        & $exe @install
+        $customIndex = if ($uv) {
+            $env:UV_INDEX -or $env:UV_DEFAULT_INDEX -or $env:UV_INDEX_URL -or $env:UV_EXTRA_INDEX_URL
+        } else { $env:PIP_INDEX_URL -or $env:PIP_EXTRA_INDEX_URL }
+        if ($customIndex) {
+            Write-Host 'Using the configured package index...'
+            & $exe @install
+        } else {
+            $sources = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'downloads.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+            foreach ($index in $sources.pypi) {
+                Write-Host "Trying package index $index"
+                & $exe @install --index-url $index
+                if ($LASTEXITCODE -eq 0) { break }
+            }
+        }
     }
     $installStatus=$LASTEXITCODE
     $active=Find-DocDeskPython $true
