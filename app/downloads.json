@@ -1,0 +1,5 @@
+{
+  "mineru": ["modelscope", "huggingface"],
+  "docling": ["https://hf-mirror.com", "https://huggingface.co"],
+  "pypi": ["https://pypi.tuna.tsinghua.edu.cn/simple", "https://mirrors.aliyun.com/pypi/simple/", "https://pypi.org/simple"]
+}

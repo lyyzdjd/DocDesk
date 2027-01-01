@@ -3,7 +3,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from engines import PACKAGES, exe, ready
+import threading
+from engines import PACKAGES, exe, installed_program
 from readers import APP
 
 FIELDS = ("engine","profile","attempts","quality","blocks","text","warnings","status","resource")
@@ -18,7 +19,7 @@ def fingerprint(options):
         "MINERU_MODEL_SOURCE","DOCLING_ARTIFACTS_PATH","HF_HUB_OFFLINE","DOCDESK_OFFLINE")}
     if options["engine"]!="native":
         for name in PACKAGES:
-            if ready(name):
+            if installed_program(name):
                 root = exe(name).parent.parent
                 settings[name] = [(root / "installed.ok").stat().st_mtime_ns,
                                   sorted(p.name for p in (root/"Lib/site-packages").glob("*.dist-info"))]
@@ -29,6 +30,8 @@ class History:
     def __init__(self, out, options, warnings):
         self.folder = out.parent
         self.entries = {}
+        self.lock = threading.Lock()
+        self.pending = {}
         self.signature = fingerprint(options)
         self.active = options["reuse"]
         if not self.active:
@@ -57,11 +60,35 @@ class History:
         if not self.active or doc.get("status")!="ok" or not doc.get("result_hash"):
             return
         key = (doc["sha256"],doc["format"])
-        if replace or key not in self.entries:
-            self.entries[key] = (folder,doc["json"],doc["result_hash"])
+        with self.lock:
+            if replace or key not in self.entries:
+                self.entries[key] = (folder,doc["json"],doc["result_hash"])
+
+    def reserve(self, doc):
+        """Wait for another in-flight copy of the same content so duplicates reuse it."""
+        if not self.active:
+            return
+        key = (doc["sha256"],doc["format"])
+        while True:
+            with self.lock:
+                event = self.pending.get(key)
+                if event is None:
+                    self.pending[key] = threading.Event()
+                    return
+            event.wait()
+
+    def release(self, doc):
+        if not self.active:
+            return
+        key = (doc["sha256"],doc["format"])
+        with self.lock:
+            event = self.pending.pop(key, None)
+        if event:
+            event.set()
 
     def get(self, doc):
-        match = self.entries.get((doc["sha256"],doc["format"]))
+        with self.lock:
+            match = self.entries.get((doc["sha256"],doc["format"]))
         if not match:
             return False
         folder, rel, expected = match

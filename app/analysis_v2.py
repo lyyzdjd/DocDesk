@@ -1,4 +1,6 @@
 """Local format inspection, routing, and quality indicators. No model imports."""
+# DocDesk paper checks R2
+import paper
 import re
 from collections import Counter
 from zipfile import ZipFile
@@ -37,7 +39,8 @@ def inspect_pdf(path, p, stopped):
                 image_area = sum(x["width"]*x["height"] for x in page.images)
                 if image_area > (.35 if words else .05)*page.width*page.height and len(text.strip()) < 90:
                     p["scans"] += 1
-                if len(re.findall(r"[∫∑√∂∏≈∇≤≥±∞]|[A-Za-z0-9]\s*=\s*[\w(]",text)) >= 3:
+                p.setdefault("_samples", {})[i+1] = paper.page_samples(text)
+                if paper.math_page(text) or (len(re.findall('[∫∑√∂∏≈∇≤≥±∞]|[A-Za-z0-9]\\s*=\\s*[\\w(]', text)) >= 3):
                     p["math"] += 1
                 horizontal = [e for e in page.edges if e["orientation"] == "h" and e["width"] > 35]
                 vertical = [e for e in page.edges if e["orientation"] == "v" and e["height"] > 15]
@@ -130,8 +133,16 @@ def route(p, ext, requested, mode, available):
 def quality(blocks, p, warnings):
     """Score observable loss and corruption, not OCR confidence."""
     text = "\n".join(b["text"] for b in blocks)
+    is_pdf = p["kind"] in {"pdf","layout","equation"} or bool(p.get("sample"))
+    metrics = {}
+    if is_pdf:
+        metrics = paper.paper_metrics(text, blocks, p.get("_samples", {}), p.get("equation_pages"))
+        text = paper.text_for_score(text)
     count = len(re.sub(r"\s","",text))
     bad = len(re.findall(r"[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f\ue000-\uf8ff]|\(cid:\d+\)",text))
+    if is_pdf:
+        # Broken embedded math fonts can still produce valid Unicode codepoints.
+        bad += len(re.findall(r"(?<=[A-Za-z0-9𝐴-𝑧])[ \t]*[\u0b34-\u0b3f]|(?<=<sup>)[\u0b34-\u0b3f]", text))
     lines = [s.strip() for s in text.splitlines() if len(s.strip()) >= 18 and not s.startswith("|")]
     repeats = sum(max(0,n-1) for n in Counter(lines).values())
     dup = repeats/len(lines) if len(lines)>=5 else 0
@@ -139,7 +150,13 @@ def quality(blocks, p, warnings):
     blank = max(0,p["pages"]-len(pages)) if pages and p["pages"] else None
     tables = sum(b["type"]=="table" for b in blocks)+len(re.findall(r"<table\b",text,re.I))
     headings = sum(b["type"]=="heading" for b in blocks)
-    ratio = min(1,count/p["text_hint"]) if p["text_hint"] else None
+    # text_hint only covers the sampled pages. Compare it with the whole output
+    # using a full-document estimate, otherwise a short fragment always
+    # saturates the ratio at 1 and can never trigger a fallback.
+    expected = p["text_hint"]
+    if p.get("pages") and p.get("sample"):
+        expected = p["text_hint"] * p["pages"] / len(p["sample"])
+    ratio = min(1,count/expected) if expected else None
     score,issues = 100,[]
     def loss(points, reason):
         nonlocal score
@@ -150,7 +167,7 @@ def quality(blocks, p, warnings):
     if bad and (bad/count if count else 1)>=.005:
         loss(45,"含较多乱码或未映射字符")
     if ratio is not None and ratio<.65 and p["text_hint"]>=24:
-        loss(35,"提取量明显少于抽样文字量")
+        loss(35,"提取量明显少于抽样估算的全文文字量")
     if dup>=.4:
         loss(25,"长行重复率较高")
     if blank:
@@ -161,12 +178,12 @@ def quality(blocks, p, warnings):
         loss(15,"提取表格数量少于抽样结果")
     if p["headings"]>=2 and not headings:
         loss(20,"未保留检测到的章节标题")
-    if p["math"] and not re.search(r"[\u2200-\u22ff=]|\\(?:frac|sqrt|sum|int)|\$",text):
-        loss(22,"疑似缺少公式内容")
+    if not is_pdf and p['math'] and (not re.search('[\\u2200-\\u22ff=]|\\\\(?:frac|sqrt|sum|int)|\\$', text)):
+        loss(22, '疑似缺少公式内容')
     if p["kind"]=="scan" and count<12*max(1,p["scans"]):
         loss(30,"扫描件识别文字过少")
     if warnings:
         loss(20,"解析器报告异常")
-    return dict(score=max(0,score),issues=issues,chars=count,bad_chars=bad,blank_pages=blank,
-                duplicate_ratio=round(dup,3),sample_coverage=round(ratio,3) if ratio is not None else None,
-                tables=tables,headings=headings)
+    return paper.finish_quality(dict(score=max(0,score),issues=issues,chars=count,bad_chars=bad,blank_pages=blank,
+                    duplicate_ratio=round(dup,3),sample_coverage=round(ratio,3) if ratio is not None else None,
+                    tables=tables,headings=headings), metrics, p.get("math",0), text)

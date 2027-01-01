@@ -25,6 +25,7 @@
 !/app/*.cs
 !/app/*.ps1
 !/app/preview.html
+!/app/downloads.json
 !/tests/
 /tests/*
 !/tests/test_*.py

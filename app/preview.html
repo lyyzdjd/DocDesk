@@ -32,16 +32,18 @@ $('#scan').textContent=data.scan_warnings.join('\n');
 function show(d,el){
  const old=$('.active');if(old)old.classList.remove('active');if(el)el.classList.add('active');
  $('h2').textContent=d?d.name:'没有匹配的文件';
- $('#meta').textContent=d?d.source+'  ·  '+(d.engine||'未解析')+'  ·  '+d.blocks+' 个内容块  ·  '+d.tables+' 个表格  ·  '+d.ocr_pages+' 页 OCR':'';
+ $('#meta').textContent=d?d.source+'  ·  '+(d.engine||'未解析')+'  ·  '+d.blocks+' 个内容块  ·  '+d.tables+' 个表格  ·  '+d.embedded_images+' 张内嵌图  ·  '+d.ocr_pages+' 页 OCR':'';
  const links=$('#links');links.replaceChildren();const content=$('pre');content.replaceChildren();$('#warning').textContent='';
  $('#decision').hidden=!d;$('#record').hidden=!d;$('#record').open=false;
  if(!d)return;
  const ql=d.quality;
- $('#decision').textContent=[d.profile.reason||'未完成预扫描',ql.score!=null?'质量分 '+ql.score+' / 100':'未评分',d.reused?'已复用 '+d.reused_from:'',d.resource.reason].filter(Boolean).join('   ·   ');
+ $('#decision').textContent=[d.profile.reason||'未完成预扫描',ql.score!=null?'质量分 '+ql.score+' / 100':'未评分',d.reused?'已复用 '+d.reused_from:'',d.resource.reason,d.profile.selection].filter(Boolean).join('   ·   ');
  $('#log').textContent=(d.reused?'以下为原始解析记录\n':'')+(d.attempts.map(a=>{
- const v=a.quality;
- const info=v?['评分 '+v.score,'乱码 '+v.bad_chars,'长行重复 '+Math.round(v.duplicate_ratio*100)+'%',v.blank_pages==null?'':'空白页 '+v.blank_pages,...v.issues].filter(Boolean).join('，'):'';
- return [a.engine+' · '+a.ms+' ms',info,a.error].filter(Boolean).join('    ')
+ const v=a.quality, f=a.formula_enrichment;
+ const c=a.cleanup||{};
+ const paperStats=v&&v.page_coverage?['过滤批注 '+(d.profile.annotations_filtered||0),'修正表格单元格 '+(c.math_cells||0),'按字距修复英文 '+(c.layout_spacing||0),'按词表拆分英文 '+(c.split_runs||0),'修正引文 '+(c.fixed_citations||0),'分开文献条目 '+(c.split_references||0),'未解码公式 '+v.formula_placeholders,'独立公式 '+v.display_formulas,'公式编号 '+v.formula_numbers.length,'文末编号 '+v.reference_count,'正文最大引文号 '+v.citation_max, v.missing_citations?.length?'未匹配引文 '+v.missing_citations.join('、'):'']:[];
+ const info=v?['评分 '+v.score,'乱码 '+v.bad_chars,'长行重复 '+Math.round(v.duplicate_ratio*100)+'%',v.blank_pages==null?'':'空白页 '+v.blank_pages,...paperStats,...v.issues].filter(Boolean).join('，'):'';
+ return [a.engine+' · '+a.ms+' ms',info,f?.status,f?.error,a.error].filter(Boolean).join('    ')
  }).join('\n')||'无可用记录')+'\n分数用于比较提取质量，不代表文字识别准确率。';
  for(const [key,title] of [['markdown','完整 Markdown ↓'],['json','结构化 JSON ↓']]){
  if(!d[key])continue;const a=document.createElement('a');a.href=d[key].split('/').map(encodeURIComponent).join('/');a.download='';a.textContent=title;links.append(a)}

@@ -1,5 +1,6 @@
 """DocDesk batch CLI and GUI worker, UTF-8 on disk and on stdout."""
 import argparse
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 import csv
 import hashlib
 import json
@@ -7,12 +8,15 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 from datetime import datetime
 from uuid import uuid4
 from readers import APP, FORMATS, validate
 from engines import ROOT, PACKAGES, enabled
 from dispatch import parse_document
+from paper import INLINE_DATA
 from reuse import History
+from resources import batch_plan, heavy_slots
 
 MARKER = ".docdesk-run"
 VERSION = "2.0"
@@ -86,20 +90,24 @@ def read_one(source, options, out, stopped, progress, history):
         uid = hashlib.sha256(str(source).encode("utf8")).hexdigest()[:12]
         doc["id"] = uid + "-" + digest[:12]
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", source.stem[:48]) + "_" + uid
-        if not history.get(doc):
-            parse_document(doc, source, options, out, stopped, progress)
-        else:
-            progress(stage="复用已校验的结果")
-        after = source.stat()
-        if (stat.st_size,stat.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):
-            raise ValueError("解析过程中源文件被修改，请重新解析。")
-        doc["markdown"] = f"docs/{name}.md"
-        doc["json"] = f"docs/{name}.json"
-        (out / doc["markdown"]).write_text(render(doc), encoding="utf8")
-        raw = json.dumps(doc, ensure_ascii=False, indent=2).encode("utf8")
-        (out / doc["json"]).write_bytes(raw)
-        doc["result_hash"] = hashlib.sha256(raw).hexdigest()
-        history.add(doc,out)
+        history.reserve(doc)
+        try:
+            if not history.get(doc):
+                parse_document(doc, source, options, out, stopped, progress)
+            else:
+                progress(stage="复用已校验的结果")
+            after = source.stat()
+            if (stat.st_size,stat.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):
+                raise ValueError("解析过程中源文件被修改，请重新解析。")
+            doc["markdown"] = f"docs/{name}.md"
+            doc["json"] = f"docs/{name}.json"
+            (out / doc["markdown"]).write_text(render(doc), encoding="utf8")
+            raw = json.dumps(doc, ensure_ascii=False, indent=2).encode("utf8")
+            (out / doc["json"]).write_bytes(raw)
+            doc["result_hash"] = hashlib.sha256(raw).hexdigest()
+            history.add(doc,out)
+        finally:
+            history.release(doc)
     except InterruptedError:
         raise
     except Exception as err:
@@ -114,11 +122,17 @@ def csv_safe(val):
 
 
 def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
-        reuse=True, offline=True, device="auto"):
+        reuse=True, offline=True, device="auto", workers=3):
     if not inputs or any(not str(i).strip() for i in inputs):
         raise ValueError("请先选择文件或文件夹。")
     if engine not in ["native", "auto", *PACKAGES] or ocr not in ("auto", "always", "off") or device not in ("auto","cpu"):
         raise ValueError("引擎或 OCR 参数无效")
+    try:
+        workers = int(workers)
+    except (TypeError, ValueError):
+        raise ValueError("并行数无效")
+    if not 1 <= workers <= 8:
+        raise ValueError("并行数须在 1 到 8 之间")
     stopped = lambda: bool(stop and Path(stop).is_file())
     scan_warnings = []
     sources = list(files(inputs, scan_warnings))
@@ -128,31 +142,79 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
     out.mkdir(parents=True, exist_ok=False)
     (out / MARKER).write_text(VERSION)
     (out / "docs").mkdir()
+    slots, engine_group, gpu_slots = batch_plan(workers, device)
     options = {"engine":engine, "ocr":ocr, "device":device, "reuse":reuse,
-               "offline":offline or enabled(os.getenv("DOCDESK_OFFLINE"))}
-    history = History(out,options,scan_warnings)
-    summary = dict(schema=VERSION, app_version=APP_VERSION, output=str(out), total=len(sources), options=options,
-                   counts={k:0 for k in LABEL}, scan_warnings=scan_warnings, cancelled=False, files=[],
+               "offline":offline or enabled(os.getenv("DOCDESK_OFFLINE")),
+               "heavy_slots":heavy_slots(workers, device),
+               "engine_slots":slots,
+               "engine_group":engine_group,
+               "gpu_slots":gpu_slots}
+    # Per-batch concurrency caps are enforced with in-process semaphores.
+    # Physical GPU/RAM gates are acquired separately by dispatch/resources.
+    local_limits = {}
+    if engine_group == "heavy":
+        local_limits["heavy"] = threading.Semaphore(1)
+    elif engine_group == "cuda" and gpu_slots:
+        local_limits["cuda"] = threading.Semaphore(gpu_slots)
+    for name in ("docling", "mineru"):
+        local_limits[name] = threading.Semaphore(max(1, int(slots.get(name, 1))))
+    options["_local_limits"] = local_limits
+    public_options = {key: value for key, value in options.items() if not key.startswith("_")}
+    history = History(out,public_options,scan_warnings)
+    summary = dict(schema=VERSION, app_version=APP_VERSION, output=str(out), total=len(sources), options=public_options,
+                   workers=workers, counts={k:0 for k in LABEL}, scan_warnings=scan_warnings, cancelled=False, files=[],
                    signature=history.signature, reused=0, retried=0)
     previews = []
     budget = 12_000_000
+    total = len(sources)
+    state = {"done": 0, "active": {}, "cancelled": False}
+    lock = threading.Lock()
+    notify_lock = threading.Lock()
+
+    def send(**values):
+        with notify_lock:
+            notify(**values)
+
+    def active_snapshot():
+        # Caller holds lock.
+        return [dict(index=index, **info) for index, info in sorted(state["active"].items())]
+
+    def worker(index, source):
+        if stopped():
+            raise InterruptedError()
+        with lock:
+            state["active"][index] = {"name": source.name, "stage": "读取", "page": 0, "pages": 0}
+            snapshot, done = active_snapshot(), state["done"]
+        send(event="progress", done=done, total=total, name=source.name, page=0, pages=0, stage="读取", active=snapshot)
+
+        def progress(n=0, pages=0, stage="读取"):
+            if stopped():
+                raise InterruptedError()
+            with lock:
+                info = state["active"].setdefault(index, {"name": source.name, "stage": stage, "page": 0, "pages": 0})
+                info.update(stage=stage, page=n, pages=pages)
+                snapshot, done = active_snapshot(), state["done"]
+            send(event="progress", done=done, total=total, name=source.name, page=n, pages=pages,
+                 stage=stage, active=snapshot)
+
+        try:
+            return read_one(source, options, out, stopped, progress, history)
+        finally:
+            with lock:
+                state["active"].pop(index, None)
+
     with (out / "documents.jsonl").open("w", encoding="utf8") as data, \
          (out / "清单.csv").open("w", encoding="utf-8-sig", newline="") as manifest:
         writer = csv.writer(manifest)
         writer.writerow(["文件","状态","引擎","字符数","内容块","OCR 页数","表格数","原路径","Markdown","JSON","提示",
                          "预扫描","质量分","复用","候选记录","设备策略"])
-        for index, source in enumerate(sources):
-            if stopped():
-                summary["cancelled"] = True
-                break
-            def progress(n=0, pages=0,stage="读取"):
-                notify(event="progress", done=index, total=len(sources), name=source.name, page=n, pages=pages,stage=stage)
-            progress()
-            try:
-                doc = read_one(source, options, out, stopped, progress,history)
-            except InterruptedError:
-                summary["cancelled"] = True
-                break
+        results = {}
+        next_index = 0
+
+        def flush_one(index):
+            nonlocal budget
+            source = sources[index]
+            doc = results.pop(index)
             summary["counts"][doc["status"]] += 1
             summary["reused"] += int(doc["reused"])
             summary["retried"] += int(not doc["reused"] and len(doc["attempts"])>1)
@@ -161,8 +223,9 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
             score = str(doc["quality"].get("score",""))
             chain = " → ".join(a["engine"]+" "+str(a.get("quality",{}).get("score","失败")) for a in doc["attempts"])
             brief.update(chars=len(doc["text"]), blocks=len(doc["blocks"]),
+                         embedded_images=sum(1 for b in doc["blocks"] for _ in INLINE_DATA.finditer(b["text"])),
                          ocr_pages=sum(b["type"] == "ocr" for b in doc["blocks"]),
-                         tables=sum(b["type"] == "table" for b in doc["blocks"]))
+                         tables=doc["quality"].get("tables", sum(b["type"] == "table" for b in doc["blocks"])))
             summary["files"].append(brief)
             if doc["status"] in ("ok", "warning"):
                 data.write(json.dumps(doc, ensure_ascii=False) + "\n")
@@ -174,9 +237,52 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
             excerpt = doc["text"][:min(80000, budget)]
             budget -= len(excerpt)
             previews.append(dict(brief, excerpt=excerpt))
-            notify(event="file", done=index+1, total=len(sources), name=source.name, status=LABEL[doc["status"]],
-                   chars=brief["chars"], detail=(("复用 · " if doc["reused"] else "")+chain+
-                     ("  选用 "+str(doc["engine"]) if score else "")+"  "+" | ".join(doc["warnings"]))[:420])
+            with lock:
+                snapshot, done = active_snapshot(), state["done"]
+            send(event="file", done=done, total=total, name=source.name, status=LABEL[doc["status"]],
+                 chars=brief["chars"], detail=(("复用 · " if doc["reused"] else "")+chain+
+                   ("  选用 "+str(doc["engine"]) if score else "")+"  "+" | ".join(doc["warnings"]))[:420],
+                 active=snapshot)
+
+        def flush_ready():
+            # Parallel workers finish out of order; results are written in input order.
+            nonlocal next_index
+            while next_index in results:
+                flush_one(next_index)
+                next_index += 1
+
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="docdesk") as pool:
+            pending = {pool.submit(worker, index, source): index for index, source in enumerate(sources)}
+            for future in as_completed(pending):
+                index = pending[future]
+                try:
+                    doc = future.result()
+                except CancelledError:
+                    state["cancelled"] = True
+                    continue
+                except InterruptedError:
+                    state["cancelled"] = True
+                    for other in pending:
+                        other.cancel()
+                    continue
+                except Exception as exc:
+                    # read_one already converts engine failures; this keeps one bad file from ending the batch.
+                    source = sources[index]
+                    doc = dict(schema=VERSION, name=source.name, source=str(source), format=source.suffix.lower()[1:],
+                               sha256=None, status="failed", engine=None,
+                               warnings=[str(exc)[:1000] or type(exc).__name__], blocks=[], text="", markdown=None,
+                               json=None, profile={}, attempts=[], quality={}, reused=False, reused_from=None, resource={})
+                with lock:
+                    state["done"] += 1
+                results[index] = doc
+                flush_ready()
+        # A stop/interrupt leaves gaps for unfinished inputs; they have no result
+        # and no docs files. Flush every finished document in input order so the
+        # manifest, CSV, JSONL and preview always match the docs on disk.
+        for index in sorted(results):
+            flush_one(index)
+        if state["cancelled"]:
+            summary["cancelled"] = True
     (out / "manifest.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf8")
     payload = json.dumps(dict(summary, files=previews), ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
     page = (APP / "preview.html").read_text(encoding="utf8").replace("/*DATA*/", payload)
@@ -197,13 +303,14 @@ if __name__ == "__main__":
     cli.add_argument("--no-reuse", action="store_true",help="每份文件都重新解析")
     cli.add_argument("--allow-download", action="store_true",help="缺少模型时允许联网补齐")
     cli.add_argument("--ocr", choices=["auto", "always", "off"], default="auto")
+    cli.add_argument("--workers", type=int, default=3, help="同时解析的文件数（1-8，默认 3）")
     args = cli.parse_args()
     try:
         if args.job:
             result = run(**json.loads(args.job.read_text(encoding="utf-8-sig")))
         else:
             result = run(args.inputs, args.out, args.engine, args.ocr, reuse=not args.no_reuse,
-                         offline=not args.allow_download,device=args.device)
+                         offline=not args.allow_download,device=args.device,workers=args.workers)
         if result["counts"]["failed"] or result["scan_warnings"] or not (result["counts"]["ok"] + result["counts"]["warning"]):
             sys.exit(2)
     except Exception as exc:

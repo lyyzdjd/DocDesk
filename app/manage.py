@@ -9,7 +9,8 @@ import subprocess
 import sys
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
-from engines import PACKAGES, ROOT, ready, enabled
+from engines import PACKAGES, ROOT, enabled
+from engine_health import current
 from install import BASE, installed, find_uv, local_settings
 
 VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
@@ -108,9 +109,9 @@ def prune():
 
 
 def health():
+    details = {name:dict(current(name), version=installed(BASE/name).get(name,"")) for name in PACKAGES}
     return {"version":VERSION,"python":sys.version.split()[0],"path":sys.executable,
-            "uv":bool(find_uv()),"engines":{name:installed(BASE/name).get(name,"待检查") if ready(name) else "未安装"
-                                         for name in PACKAGES}}
+            "uv":bool(find_uv()),"engines":{name:v["status"] for name,v in details.items()}, "details":details}
 
 
 if __name__=="__main__":
