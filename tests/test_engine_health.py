@@ -241,8 +241,8 @@ finally:
         keep = target / "keep.txt"
         keep.write_text("keep", encoding="utf8")
         junction = cache / "joined"
-        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(target)],
-                                capture_output=True, text=True)
+        result = subprocess.run(["cmd", "/u", "/c", "mklink", "/J", str(junction), str(target)],
+                                capture_output=True, encoding="utf-16-le")
         if result.returncode != 0:
             self.skipTest(result.stdout + result.stderr)
         self.assertEqual(install.clean_cache(), 0)

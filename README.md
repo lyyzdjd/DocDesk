@@ -52,6 +52,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe tools\package.py
 ~~~
 
-本机完整测试需要微软雅黑和简体中文 OCR。无此组件时，设置 DOCDESK_TEST_NO_OCR=1 可模拟 OCR 返回值。Windows CI 使用这种模式，并在解压后的目录验证桌面入口。
+运行 `python tools/benchmark.py` 可使用合成文档进行离线基准测试。加入 `--full` 可测 300 页扫描 PDF 和 20 万格 Excel。基准测试使用真实 Windows OCR，指标解释见[使用说明](使用说明.md#基准测试)。
+
+工作流测试始终跑一遍模拟识别，另有独立的 Windows OCR 集成测试，需要微软雅黑和简体中文 OCR。设置 DOCDESK_TEST_NO_OCR=1 可跳过真实识别测试。Windows CI 使用这种模式，并在解压后的目录验证桌面入口。
 
 DocDesk 自有代码采用 [MIT](LICENSE)。外部引擎和模型见[第三方声明](THIRD_PARTY_NOTICES.md)。

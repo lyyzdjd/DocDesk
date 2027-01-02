@@ -160,6 +160,13 @@ def stamp(name):
         record(path)
     for path in sorted(packages.glob("*.dist-info/METADATA")):
         record(path)
+        record(path.with_name("RECORD"))
+    # Local fixes to engine modules need not touch package metadata. Include
+    # source contents even for an in-place edit preserving size and timestamp.
+    for path in sorted((packages / name).rglob("*.py")):
+        record(path)
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
     for root in sorted(model_roots(name)):
         record(root)
         if root.is_dir():

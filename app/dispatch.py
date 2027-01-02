@@ -3,7 +3,7 @@
 from paper_flow import rank, retry_formulas, annotate
 from pdf_cleanup import cleanup
 from pdf_source import engine_input, repair_citations
-from paper import reading_text
+import figures
 from contextlib import nullcontext
 import time
 from analysis_v2 import profile, quality, route
@@ -73,11 +73,17 @@ def _compare(doc, source, options, out, stopped, progress, citations):
                                           (citations or {}).get("dashes"))
                 item["cleanup"].update(repair_citations(blocks, citations))
             q = quality(blocks,scoring,warnings)
+            if engine != "native" and p.get("mixed_pages"):
+                # Enhanced adapters cannot assign PDF output to individual pages.
+                # A high document-wide text count is not proof of coverage.
+                pages = "、".join(map(str, p["mixed_pages"][:20]))
+                q["issues"].append(f"第 {pages} 页疑似含扫描正文，当前引擎无法逐页确认，请复核。")
+                q["score"] = max(0, q["score"] - 15)
             annotate(item, q, p)
             item.update(quality=q, notes=warnings[:5])
-            if not q["chars"]:
+            if not q["chars"] and not figures.has_images(blocks):
                 raise ValueError("未提取到内容。" + " ".join(warnings[:2]))
-            if best is None or rank(q) > rank(best[0]):
+            if best is None or (bool(q["chars"]), rank(q)) > (bool(best[0]["chars"]), rank(best[0])):
                 best = (q,engine,blocks,warnings,resource)
             if not q["issues"]:
                 break
@@ -100,9 +106,7 @@ def _compare(doc, source, options, out, stopped, progress, citations):
         warnings.append("部分引擎运行失败，已保留 "+engine+" 的结果。详情见解析记录。")
     if p.get("inspection_error"):
         warnings.append(p["reason"])
-    text = "\n\n".join(b["text"] for b in blocks)
-    if source.suffix.lower() == ".pdf":
-        text = reading_text(text)
+    text = figures.finalize(doc, blocks)
     doc.update(quality=q, engine=engine, resource=resource, blocks=blocks,
                text=text, warnings=warnings,
                status="warning" if warnings else "ok")

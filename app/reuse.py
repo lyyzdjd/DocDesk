@@ -1,29 +1,58 @@
 """Reuse verified JSON files in this output folder. No second copy of the text."""
 import hashlib
 import json
+from importlib import metadata
 import os
 from pathlib import Path
 import threading
-from engines import PACKAGES, exe, installed_program
+from engines import PACKAGES, installed_program
+from engine_health import stamp
 from readers import APP
 
 FIELDS = ("engine","profile","attempts","quality","blocks","text","warnings","status","resource")
 
 
+def ocr_environment():
+    """Windows OCR prefers zh-CN and otherwise uses the user's language list."""
+    result = {}
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International\User Profile") as key:
+                result["languages"] = winreg.QueryValueEx(key, "Languages")[0]
+        except OSError:
+            result["languages"] = None
+        folder = Path(os.environ["SystemRoot"]) / "OCR"
+        packs = result["packs"] = []
+        for path in sorted(folder.glob("*/*.orp")):
+            st = path.stat()
+            packs.append((str(path), st.st_size, st.st_mtime_ns))
+    return result
+
+
 def fingerprint(options):
-    # Avoid reusing a result after code changes, engine updates or policy changes.
-    settings = dict(options)
-    settings["code"] = {p.name:hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in APP.iterdir() if p.suffix in {".py",".ps1"}}
-    settings["models"] = {k:os.getenv(k) for k in ("HF_HOME","HF_HUB_CACHE","MINERU_HOME","MINERU_CONFIG",
-        "MINERU_MODEL_SOURCE","DOCLING_ARTIFACTS_PATH","HF_HUB_OFFLINE","DOCDESK_OFFLINE")}
-    if options["engine"]!="native":
+    # Keep the parsing policy. Concurrency and transient resource budgets
+    # describe this run, not the content of the stored documents.
+    settings = {key: options[key] for key in ("engine", "ocr", "device", "offline")}
+    settings["code"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                        for p in APP.iterdir() if p.suffix in {".py", ".ps1"}}
+    if options["engine"] in ("native", "auto"):
+        versions = settings["readers"] = {}
+        for name in ("pdfplumber", "pypdfium2", "Pillow", "python-docx", "python-pptx", "openpyxl"):
+            try:
+                versions[name] = metadata.version(name)
+            except metadata.PackageNotFoundError:
+                versions[name] = None
+        if options["ocr"] != "off":
+            settings["windows_ocr"] = ocr_environment()
+    if options["engine"] != "native":
+        settings["models"] = {k: os.getenv(k) for k in (
+            "HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "MINERU_HOME", "MINERU_CONFIG",
+            "MINERU_MODEL_SOURCE", "DOCLING_ARTIFACTS_PATH", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")}
         for name in PACKAGES:
-            if installed_program(name):
-                root = exe(name).parent.parent
-                settings[name] = [(root / "installed.ok").stat().st_mtime_ns,
-                                  sorted(p.name for p in (root/"Lib/site-packages").glob("*.dist-info"))]
-    return hashlib.sha256(json.dumps(settings,sort_keys=True).encode()).hexdigest()
+            if options["engine"] in ("auto", name) and installed_program(name):
+                settings[name] = stamp(name)
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
 
 
 class History:
@@ -32,8 +61,13 @@ class History:
         self.entries = {}
         self.lock = threading.Lock()
         self.pending = {}
-        self.signature = fingerprint(options)
-        self.active = options["reuse"]
+        try:
+            self.signature = fingerprint(options)
+        except OSError:
+            # A changing model or language pack must not break the whole batch.
+            self.signature = None
+            warnings.append("无法读取解析环境标识，本批禁用结果复用。")
+        self.active = options["reuse"] and self.signature is not None
         if not self.active:
             return
         try:
@@ -104,6 +138,9 @@ class History:
                     or old["schema"]!=doc["schema"] or old["status"]!="ok" or not old["blocks"]):
                 return False
             values = {k:old[k] for k in FIELDS}
+            for key in ("image_notice", "image_count", "embedded_images", "body_chars"):
+                if key in old:
+                    values[key] = old[key]
             doc.update(values, reused=True, reused_from=folder.name)
             return True
         except (OSError,ValueError,TypeError,KeyError,RuntimeError):

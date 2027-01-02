@@ -1,8 +1,9 @@
 """DocDesk batch CLI and GUI worker, UTF-8 on disk and on stdout."""
 import argparse
-from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
 import csv
 import hashlib
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from uuid import uuid4
 from readers import APP, FORMATS, validate
 from engines import ROOT, PACKAGES, enabled
 from dispatch import parse_document
-from paper import INLINE_DATA
+from figures import linked_caption
 from reuse import History
 from resources import batch_plan, heavy_slots
 
@@ -55,8 +56,12 @@ def files(inputs, warnings):
 
 def render(doc):
     parts = ["# " + doc["name"]]
+    if doc.get("image_notice"):
+        parts.insert(0, "> " + doc["image_notice"])
     prev = None
-    for b in doc["blocks"]:
+    for index, b in enumerate(doc["blocks"]):
+        if linked_caption(doc["blocks"], index):
+            continue
         context = (b["page"], b["sheet"])
         if context != prev:
             if b["sheet"]:
@@ -215,6 +220,16 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
             nonlocal budget
             source = sources[index]
             doc = results.pop(index)
+            if "text" not in doc:
+                # Only out-of-order successes need a second read. Never include
+                # modified bytes in JSONL under the original result hash.
+                raw = (out / doc["json"]).read_bytes()
+                digest = doc["result_hash"]
+                if hashlib.sha256(raw).hexdigest() != digest:
+                    raise ValueError(f"汇总前结果文件已改变：{doc['json']}")
+                doc = json.loads(raw)
+                doc["result_hash"] = digest
+                del raw
             summary["counts"][doc["status"]] += 1
             summary["reused"] += int(doc["reused"])
             summary["retried"] += int(not doc["reused"] and len(doc["attempts"])>1)
@@ -222,9 +237,9 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
             doc.pop("result_hash",None)
             score = str(doc["quality"].get("score",""))
             chain = " → ".join(a["engine"]+" "+str(a.get("quality",{}).get("score","失败")) for a in doc["attempts"])
-            brief.update(chars=len(doc["text"]), blocks=len(doc["blocks"]),
-                         embedded_images=sum(1 for b in doc["blocks"] for _ in INLINE_DATA.finditer(b["text"])),
-                         ocr_pages=sum(b["type"] == "ocr" for b in doc["blocks"]),
+            brief.update(chars=doc.get("body_chars", len(doc["text"])), blocks=len(doc["blocks"]),
+                         embedded_images=doc.get("embedded_images", 0),
+                         ocr_pages=len({b["page"] for b in doc["blocks"] if b["type"] == "ocr"}),
                          tables=doc["quality"].get("tables", sum(b["type"] == "table" for b in doc["blocks"])))
             summary["files"].append(brief)
             if doc["status"] in ("ok", "warning"):
@@ -232,11 +247,12 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
                 data.flush()
             writer.writerow(map(csv_safe, [source.name, LABEL[doc["status"]], doc["engine"], str(brief["chars"]),
                 str(brief["blocks"]), str(brief["ocr_pages"]), str(brief["tables"]), str(source), doc["markdown"],
-                doc["json"], " | ".join(doc["warnings"]),doc["profile"].get("reason"),score,
+                doc["json"], " | ".join(filter(None, [doc.get("image_notice"), *doc["warnings"]])),doc["profile"].get("reason"),score,
                 "是" if doc["reused"] else "否",chain,doc["resource"].get("reason")]))
-            excerpt = doc["text"][:min(80000, budget)]
+            start = len(doc["image_notice"]) + 2 if doc.get("image_notice") else 0
+            excerpt = doc["text"][start:start+min(80000, budget)]
             budget -= len(excerpt)
-            previews.append(dict(brief, excerpt=excerpt))
+            previews.append(dict(brief, excerpt=excerpt, truncated=start+len(excerpt) < len(doc["text"])))
             with lock:
                 snapshot, done = active_snapshot(), state["done"]
             send(event="file", done=done, total=total, name=source.name, status=LABEL[doc["status"]],
@@ -252,9 +268,21 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
                 next_index += 1
 
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="docdesk") as pool:
-            pending = {pool.submit(worker, index, source): index for index, source in enumerate(sources)}
-            for future in as_completed(pending):
-                index = pending[future]
+            pending = {}
+            submitted = 0
+            ready = set()
+            while pending or submitted < total:
+                if stopped() and submitted < total:
+                    state["cancelled"] = True
+                while not state["cancelled"] and submitted < total and len(pending) < workers:
+                    pending[pool.submit(worker, submitted, sources[submitted])] = submitted
+                    submitted += 1
+                if not pending:
+                    break
+                if not ready:
+                    ready = wait(pending, return_when=FIRST_COMPLETED).done
+                future = ready.pop()
+                index = pending.pop(future)
                 try:
                     doc = future.result()
                 except CancelledError:
@@ -274,7 +302,11 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
                                json=None, profile={}, attempts=[], quality={}, reused=False, reused_from=None, resource={})
                 with lock:
                     state["done"] += 1
+                # A slow first file must not pin every later document in RAM.
+                if index != next_index and doc.get("result_hash"):
+                    doc = {"json": doc["json"], "result_hash": doc["result_hash"]}
                 results[index] = doc
+                del doc, future
                 flush_ready()
         # A stop/interrupt leaves gaps for unfinished inputs; they have no result
         # and no docs files. Flush every finished document in input order so the
@@ -283,10 +315,16 @@ def run(inputs, destination, engine="auto", ocr="auto", stop=None, notify=emit,
             flush_one(index)
         if state["cancelled"]:
             summary["cancelled"] = True
-    (out / "manifest.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf8")
-    payload = json.dumps(dict(summary, files=previews), ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
-    page = (APP / "preview.html").read_text(encoding="utf8").replace("/*DATA*/", payload)
-    (out / "浏览结果.html").write_text(page, encoding="utf8")
+    with (out / "manifest.json").open("w", encoding="utf8") as dest:
+        json.dump(summary, dest, ensure_ascii=False, indent=2)
+    # Do not materialize several copies of the entire 12M-character preview.
+    template = (APP / "preview.html").read_text(encoding="utf8")
+    head, tail = template.replace("{{APP_VERSION}}", escape(summary["app_version"])).split("/*DATA*/")
+    with (out / "浏览结果.html").open("w", encoding="utf8") as dest:
+        dest.write(head)
+        for chunk in json.JSONEncoder(ensure_ascii=False).iterencode(dict(summary, files=previews)):
+            dest.write(chunk.replace("<", "\\u003c").replace(">", "\\u003e"))
+        dest.write(tail)
     notify(event="done", output=str(out), cancelled=summary["cancelled"], counts=summary["counts"],
            issues=len(scan_warnings),reused=summary["reused"],retried=summary["retried"])
     return summary

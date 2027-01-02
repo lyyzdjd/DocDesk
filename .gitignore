@@ -32,6 +32,7 @@
 !/tools/
 /tools/*
 !/tools/package.py
+!/tools/benchmark.py
 !/assets/
 /assets/*
 !/assets/mark.png

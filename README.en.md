@@ -44,6 +44,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe tools\package.py
 ~~~
 
-Full OCR testing needs Microsoft YaHei and Simplified Chinese Windows OCR. Set DOCDESK_TEST_NO_OCR=1 to simulate OCR in tests, as Windows CI does. Tagged builds create a draft release with a ZIP and SHA-256 checksum.
+For an offline benchmark with synthetic files and real Windows OCR, run `python tools/benchmark.py`. Add `--full` for a 300-page scan and a 200,000-cell workbook. Peak Python allocations exclude OCR subprocesses and GPU memory.
+
+The workflow test uses simulated OCR. A separate integration test requires Microsoft YaHei and Simplified Chinese Windows OCR. Set DOCDESK_TEST_NO_OCR=1 to skip the integration test, as Windows CI does. Tagged builds create a draft release with a ZIP and SHA-256 checksum.
 
 DocDesk is [MIT licensed](LICENSE). See [third-party terms](THIRD_PARTY_NOTICES.md) for external libraries, engines and models.

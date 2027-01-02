@@ -78,16 +78,20 @@ class Batch(unittest.TestCase):
         self.assertEqual(blocks[0]["type"],"heading")
         self.assertEqual(blocks[1]["rows"][1],["办公","320"])
 
-    def test_workflow(self):
-        import os
-        from unittest.mock import patch
-        if os.getenv("DOCDESK_TEST_NO_OCR") == "1":
-            self.enterContext(patch("readers.ocr", return_value="本地文档测试 2026 ABC"))
+    @patch("readers.ocr", return_value="本地文档测试 2026 ABC")
+    def test_workflow(self, ocr):
+        self.check_workflow()
+        self.assertEqual(ocr.call_count, 2)
+
+    @unittest.skipIf(os.getenv("DOCDESK_TEST_NO_OCR") == "1", "Windows OCR integration disabled")
+    def test_winrt_workflow(self):
+        self.check_workflow()
+
+    def check_workflow(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)/"带 空格"
             fixtures(folder)
             result = parse.run([folder,folder/"说明.md"],folder/"结果",engine="native",notify=lambda **x:None)
-            print(result["counts"])
             self.assertEqual(result["counts"], {"ok":11,"warning":0,"failed":1,"skipped":1}, result["files"])
             out = Path(result["output"])
             self.assertEqual(len(list((out/"docs").glob("*.json"))),11)

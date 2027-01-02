@@ -16,13 +16,13 @@ input,select{background:#f7f9fb;border:1px solid #cfdce2;border-radius:6px;paddi
 button:hover{background:#f5f9fc}button.active{background:#e4f6f2;box-shadow:inset 4px 0 #008b77}
 small{display:block;color:#607687;font-size:12px;margin-top:5px}article{padding:26px 32px;min-width:0;overflow-wrap:anywhere}h2{margin:0 0 5px;font-size:21px}
 #decision{background:#ecf7f5;border-left:3px solid #059782;color:#125c53;padding:10px 14px;margin:15px 0;white-space:pre-wrap}summary{cursor:pointer;color:#006f64}#log{color:#526572;margin:8px 0;white-space:pre-wrap;font-size:13px}#links{display:flex;gap:20px;margin:16px 0}pre{font:15px/1.9 "Microsoft YaHei UI",sans-serif;border-top:1px solid #e1e8ec;padding-top:20px;white-space:pre-wrap;overflow-wrap:anywhere}
-#warning,#scan{color:#9c511c;white-space:pre-wrap}#scan{max-height:105px;overflow:auto}mark{background:#fff0a6}
+#figures{background:#fff5dc;color:#824b13;padding:9px 12px;margin-bottom:12px;border-left:3px solid #c5891b}#warning,#scan{color:#9c511c;white-space:pre-wrap}#scan{max-height:105px;overflow:auto}mark{background:#fff0a6}
 @media(max-width:760px){section{display:block;height:auto}aside{max-height:310px}article{padding:20px}header a{margin:0 18px 0 0}}
 </style></head><body>
-<header><b>DocDesk 2.1 <span>本地文档索引</span></b><div><a href="清单.csv" download>下载清单</a><a href="documents.jsonl" download>全部数据 ↓</a></div></header>
+<header><b>DocDesk {{APP_VERSION}} <span>本地文档索引</span></b><div><a href="清单.csv" download>下载清单</a><a href="documents.jsonl" download>全部数据 ↓</a></div></header>
 <main><div id="stats"></div><div id="scan"></div><section>
 <aside><nav><input type="search" placeholder="搜索文件名或预览文字" aria-label="搜索"><select aria-label="状态"><option value="">全部状态</option><option value="ok">成功</option><option value="warning">需复核</option><option value="failed">失败</option><option value="skipped">跳过</option></select></nav><div id="list"></div></aside>
-<article><h2></h2><small id="meta"></small><div id="decision"></div><details id="record"><summary>查看解析记录</summary><div id="log"></div></details><div id="links"></div><div id="warning"></div><pre></pre></article>
+<article><div id="figures" hidden></div><h2></h2><small id="meta"></small><div id="decision"></div><details id="record"><summary>查看解析记录</summary><div id="log"></div></details><div id="links"></div><div id="warning"></div><pre></pre></article>
 </section></main>
 <script type="application/json" id="data">/*DATA*/</script>
 <script>
@@ -31,6 +31,7 @@ $('#stats').textContent=(data.cancelled?'已停止   ·   ':'')+'已处理 '+dat
 $('#scan').textContent=data.scan_warnings.join('\n');
 function show(d,el){
  const old=$('.active');if(old)old.classList.remove('active');if(el)el.classList.add('active');
+ $('#figures').textContent=d?.image_notice||'';$('#figures').hidden=!d?.image_notice;
  $('h2').textContent=d?d.name:'没有匹配的文件';
  $('#meta').textContent=d?d.source+'  ·  '+(d.engine||'未解析')+'  ·  '+d.blocks+' 个内容块  ·  '+d.tables+' 个表格  ·  '+d.embedded_images+' 张内嵌图  ·  '+d.ocr_pages+' 页 OCR':'';
  const links=$('#links');links.replaceChildren();const content=$('pre');content.replaceChildren();$('#warning').textContent='';
@@ -47,7 +48,7 @@ function show(d,el){
  }).join('\n')||'无可用记录')+'\n分数用于比较提取质量，不代表文字识别准确率。';
  for(const [key,title] of [['markdown','完整 Markdown ↓'],['json','结构化 JSON ↓']]){
  if(!d[key])continue;const a=document.createElement('a');a.href=d[key].split('/').map(encodeURIComponent).join('/');a.download='';a.textContent=title;links.append(a)}
- $('#warning').textContent=d.warnings.join('\n')+(d.excerpt.length<d.chars?'\n仅预览部分内容，请下载完整文件。':'');
+ $('#warning').textContent=d.warnings.join('\n')+(d.truncated?'\n仅预览部分内容，请下载完整文件。':'');
  const q=$('input').value.trim(),idx=d.excerpt.toLowerCase().indexOf(q.toLowerCase());
  if(q&&idx>=0){const m=document.createElement('mark');m.textContent=d.excerpt.slice(idx,idx+q.length);content.append(d.excerpt.slice(0,idx),m,d.excerpt.slice(idx+q.length));m.scrollIntoView({block:'center'})}
  else{content.textContent=d.excerpt;$('article').scrollTop=0}

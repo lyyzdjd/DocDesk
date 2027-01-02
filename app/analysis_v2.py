@@ -1,6 +1,7 @@
 """Local format inspection, routing, and quality indicators. No model imports."""
 # DocDesk paper checks R2
 import paper
+import figures
 import re
 from collections import Counter
 from zipfile import ZipFile
@@ -138,6 +139,8 @@ def quality(blocks, p, warnings):
     if is_pdf:
         metrics = paper.paper_metrics(text, blocks, p.get("_samples", {}), p.get("equation_pages"))
         text = paper.text_for_score(text)
+    elif any(figures.has_markup(b) for b in blocks):
+        text = figures.body_for_score(blocks)
     count = len(re.sub(r"\s","",text))
     bad = len(re.findall(r"[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f\ue000-\uf8ff]|\(cid:\d+\)",text))
     if is_pdf:
@@ -146,7 +149,8 @@ def quality(blocks, p, warnings):
     lines = [s.strip() for s in text.splitlines() if len(s.strip()) >= 18 and not s.startswith("|")]
     repeats = sum(max(0,n-1) for n in Counter(lines).values())
     dup = repeats/len(lines) if len(lines)>=5 else 0
-    pages = {b["page"] for b in blocks if b.get("page")}
+    # A label can locate a figure but cannot establish that the page was read.
+    pages = {b["page"] for b in blocks if b.get("page") and b["type"] != "image"}
     blank = max(0,p["pages"]-len(pages)) if pages and p["pages"] else None
     tables = sum(b["type"]=="table" for b in blocks)+len(re.findall(r"<table\b",text,re.I))
     headings = sum(b["type"]=="heading" for b in blocks)

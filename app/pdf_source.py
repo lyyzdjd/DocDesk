@@ -229,6 +229,7 @@ def inspect_source(source, target, stopped):
     removed = 0
     equations = {}
     wide_pages = []
+    mixed_pages = []
     citations = {"cites": {}, "entries": {}}
     dashes = defaultdict(set)
     with PDFIUM_LOCK, closing(pdfium.PdfDocument(str(source))) as pdf:
@@ -250,6 +251,22 @@ def inspect_source(source, target, stopped):
                         removed += 1
                 with closing(page.get_textpage()) as layer:
                     raw_text = layer.get_text_bounded()
+                    # The first engine may export unpaged Markdown. Flag sparse
+                    # mixed pages even outside the five-page routing sample.
+                    if 0 < len(raw_text.strip()) < 240:
+                        left, bottom, right, top = page.get_bbox()
+                        area = (right - left) * (top - bottom)
+                        image_area = image_count = 0
+                        for image in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=1):
+                            # pypdfium2 4.x exposed the same box as get_pos().
+                            bounds = getattr(image, "get_bounds", None) or image.get_pos
+                            x0, y0, x1, y1 = bounds()
+                            visible = max(0, min(right, x1) - max(left, x0)) * max(0, min(top, y1) - max(bottom, y0))
+                            if visible >= .005 * area:
+                                image_area += visible
+                                image_count += 1
+                        if area and image_area >= (.20 if image_count >= 2 else .28) * area:
+                            mixed_pages.append(number + 1)
                     if re.search(r"[Ａ-Ｚａ-ｚ]{10,}", raw_text):
                         wide_pages.append(number)
                     text = normalize("NFKC", raw_text).replace("\r", "")
@@ -279,7 +296,8 @@ def inspect_source(source, target, stopped):
         except Exception:
             # The independent dictionary pass still works without glyph coordinates.
             citations["spacing"] = {}
-    return dict(annotations_filtered=removed, equation_pages=equations, _citations=citations)
+    return dict(annotations_filtered=removed, equation_pages=equations,
+                mixed_pages=mixed_pages, _citations=citations)
 
 
 @contextmanager
